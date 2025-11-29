@@ -1,0 +1,55 @@
+version: '3.8'
+
+services:
+  mongodb:
+    build: .
+    container_name: flashfire-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USERNAME:-admin}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:-changeme123}
+      - MONGO_INITDB_DATABASE=${MONGO_DATABASE:-flashfire}
+    volumes:
+      # Persist MongoDB data
+      - mongodb_data:/data/db
+      # MongoDB config file (optional)
+      - ./mongod.conf:/etc/mongod.conf:ro
+    restart: unless-stopped
+    networks:
+      - flashfire-network
+    command: mongod --bind_ip_all --replSet rs0
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MongoDB sync service - copies data from remote MongoDB to local
+  mongodb-sync:
+    build:
+      context: ./sync-service
+      dockerfile: Dockerfile
+    container_name: flashfire-mongodb-sync
+    environment:
+      - SOURCE_MONGODB_URI=${SOURCE_MONGODB_URI}
+      - TARGET_MONGODB_URI=mongodb://admin:changeme123@mongodb:27017/flashfire?authSource=admin
+      - SYNC_INTERVAL=${SYNC_INTERVAL:-3600000}
+      - BATCH_SIZE=${BATCH_SIZE:-100}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - flashfire-network
+    volumes:
+      - ./sync-service/logs:/app/logs
+
+volumes:
+  mongodb_data:
+    driver: local
+
+networks:
+  flashfire-network:
+    driver: bridge
+

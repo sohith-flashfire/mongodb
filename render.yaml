@@ -1,0 +1,39 @@
+services:
+  # MongoDB Service
+  - type: web
+    name: flashfire-mongodb
+    env: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    envVars:
+      - key: MONGO_INITDB_ROOT_USERNAME
+        value: admin
+      - key: MONGO_INITDB_ROOT_PASSWORD
+        generateValue: true
+      - key: MONGO_INITDB_DATABASE
+        value: flashfire
+    healthCheckPath: /
+    numInstances: 1
+
+  # MongoDB Sync Service (Optional - for syncing from Atlas)
+  - type: worker
+    name: flashfire-mongodb-sync
+    env: node
+    buildCommand: npm install
+    startCommand: node index.js
+    envVars:
+      - key: SOURCE_MONGODB_URI
+        sync: false  # Set this manually in Render dashboard
+      - key: TARGET_MONGODB_URI
+        fromService:
+          type: web
+          name: flashfire-mongodb
+          property: connectionString
+          envVarKey: MONGO_INITDB_ROOT_PASSWORD
+      - key: SYNC_INTERVAL
+        value: "3600000"
+      - key: BATCH_SIZE
+        value: "500"
+      - key: PROGRESS_INTERVAL
+        value: "5000"
+

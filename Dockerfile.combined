@@ -1,11 +1,12 @@
 FROM mongo:7.0
 
-# Install Node.js 20 for sync service
+# Install Node.js 20 for sync service (minimal install)
 RUN apt-get update && \
-    apt-get install -y curl python3 && \
+    apt-get install -y --no-install-recommends curl ca-certificates gnupg && \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y nodejs && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends nodejs && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Create app directory for sync service
 WORKDIR /app

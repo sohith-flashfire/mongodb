@@ -13,10 +13,21 @@ const __dirname = path.dirname(__filename);
 const SOURCE_URI = process.env.SOURCE_MONGODB_URI;
 const TARGET_URI = process.env.TARGET_MONGODB_URI || 'mongodb://admin:changeme123@mongodb:27017/flashfire?authSource=admin';
 const SYNC_INTERVAL = parseInt(process.env.SYNC_INTERVAL || '3600000', 10); // Default: 1 hour
-// Optimized batch size for large datasets (100k+ records) - increased from 100 to 500
-const BATCH_SIZE = parseInt(process.env.BATCH_SIZE || '500', 10);
+// Optimized batch size for large datasets (100k+ records)
+const BATCH_SIZE = parseInt(process.env.BATCH_SIZE || '300', 10);
 const SYNC_ONCE = process.argv.includes('--once');
 const PROGRESS_INTERVAL = parseInt(process.env.PROGRESS_INTERVAL || '5000', 10); // Log progress every 5000 docs
+
+// Validate SOURCE_URI format
+if (SOURCE_URI) {
+  if (!SOURCE_URI.startsWith('mongodb://') && !SOURCE_URI.startsWith('mongodb+srv://')) {
+    log('⚠️  WARNING: SOURCE_MONGODB_URI should start with mongodb:// or mongodb+srv://', 'WARN');
+  }
+  if (SOURCE_URI.includes('cluster') && !SOURCE_URI.startsWith('mongodb+srv://')) {
+    log('⚠️  WARNING: Atlas clusters typically require mongodb+srv:// format', 'WARN');
+    log('💡 Consider using: mongodb+srv://sohith:1234@cluster0.cn7o08i.mongodb.net/20251125_164157_Copy-of-Your-DB', 'INFO');
+  }
+}
 
 // Logging setup
 const logDir = path.join(__dirname, 'logs');
@@ -38,33 +49,55 @@ let sourceConnection = null;
 let targetConnection = null;
 
 async function connectDatabases() {
-  const maxRetries = 3;
+  const maxRetries = 5;
   let retryCount = 0;
 
   while (retryCount < maxRetries) {
     try {
-      log(`Connecting to source MongoDB... (Attempt ${retryCount + 1}/${maxRetries})`);
-      sourceConnection = await mongoose.createConnection(SOURCE_URI, {
-        serverSelectionTimeoutMS: 60000, // Increased for Atlas connections
-        socketTimeoutMS: 90000, // Increased for large data transfers
+      log(`Connecting to source MongoDB (Atlas)... (Attempt ${retryCount + 1}/${maxRetries})`);
+      
+      // Connection options optimized for Atlas
+      const sourceOptions = {
+        serverSelectionTimeoutMS: 60000,
+        socketTimeoutMS: 90000,
+        connectTimeoutMS: 60000,
         maxPoolSize: 10,
         minPoolSize: 2,
-      }).asPromise();
-      log('✅ Connected to source MongoDB');
+        retryWrites: true,
+        retryReads: true,
+      };
+      
+      // If using mongodb+srv:// (Atlas), add SSL options
+      if (SOURCE_URI && SOURCE_URI.includes('mongodb+srv://')) {
+        sourceOptions.tls = true;
+        sourceOptions.tlsAllowInvalidCertificates = false;
+      }
+      
+      sourceConnection = await mongoose.createConnection(SOURCE_URI, sourceOptions).asPromise();
+      log('✅ Connected to source MongoDB (Atlas)');
 
-      log(`Connecting to target MongoDB... (Attempt ${retryCount + 1}/${maxRetries})`);
+      log(`Connecting to target MongoDB (Local)... (Attempt ${retryCount + 1}/${maxRetries})`);
       targetConnection = await mongoose.createConnection(TARGET_URI, {
         serverSelectionTimeoutMS: 30000,
         socketTimeoutMS: 45000,
-        maxPoolSize: 20, // Higher pool for local MongoDB
+        connectTimeoutMS: 30000,
+        maxPoolSize: 20,
         minPoolSize: 5,
       }).asPromise();
-      log('✅ Connected to target MongoDB');
+      log('✅ Connected to target MongoDB (Local)');
 
       return true;
     } catch (error) {
       retryCount++;
       log(`❌ Database connection failed (Attempt ${retryCount}/${maxRetries}): ${error.message}`, 'ERROR');
+      
+      if (error.message.includes('authentication') || error.message.includes('auth')) {
+        log('💡 Authentication error - check username/password in SOURCE_MONGODB_URI', 'ERROR');
+      }
+      
+      if (error.message.includes('ENOTFOUND') || error.message.includes('DNS')) {
+        log('💡 DNS resolution error - check cluster hostname in SOURCE_MONGODB_URI', 'ERROR');
+      }
       
       if (retryCount >= maxRetries) {
         log('❌ Max retries reached. Connection failed.', 'ERROR');
@@ -72,8 +105,8 @@ async function connectDatabases() {
       }
       
       // Wait before retry (exponential backoff)
-      const waitTime = Math.min(1000 * Math.pow(2, retryCount - 1), 10000);
-      log(`⏳ Retrying in ${waitTime}ms...`);
+      const waitTime = Math.min(2000 * Math.pow(2, retryCount - 1), 30000);
+      log(`⏳ Retrying in ${waitTime / 1000}s...`);
       await new Promise(resolve => setTimeout(resolve, waitTime));
     }
   }
@@ -212,9 +245,11 @@ async function syncCollection(collectionName, sourceDb, targetDb) {
 async function syncAll() {
   try {
     log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    log('Starting MongoDB sync...');
-    log(`Source: ${SOURCE_URI?.replace(/\/\/.*@/, '//***:***@')}`);
-    log(`Target: ${TARGET_URI?.replace(/\/\/.*@/, '//***:***@')}`);
+    log('Starting MongoDB sync from Atlas to Local...');
+    log(`Source (Atlas): ${SOURCE_URI?.replace(/\/\/.*@/, '//***:***@')}`);
+    log(`Target (Local): ${TARGET_URI?.replace(/\/\/.*@/, '//***:***@')}`);
+    log(`Batch Size: ${BATCH_SIZE}`);
+    log(`Progress Interval: ${PROGRESS_INTERVAL} documents`);
     log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
     await connectDatabases();
@@ -265,9 +300,21 @@ async function syncAll() {
 // Main execution
 async function main() {
   try {
+    // If SOURCE_URI is not set, exit gracefully (sync will be skipped)
     if (!SOURCE_URI) {
-      throw new Error('SOURCE_MONGODB_URI environment variable is required');
+      log('⏩ SOURCE_MONGODB_URI not set - sync will be skipped');
+      log('💡 MongoDB will run without syncing from Atlas');
+      process.exit(0);
     }
+    
+    // Validate and warn about connection string format
+    if (SOURCE_URI.includes('cluster') && !SOURCE_URI.startsWith('mongodb+srv://')) {
+      log('⚠️  WARNING: Atlas clusters typically require mongodb+srv:// format', 'WARN');
+      log('💡 Your current URI uses mongodb:// - if connection fails, try mongodb+srv://', 'INFO');
+    }
+    
+    log(`Using SOURCE_MONGODB_URI: ${SOURCE_URI.replace(/\/\/.*@/, '//***:***@')}`);
+    log(`Using TARGET_MONGODB_URI: ${TARGET_URI.replace(/\/\/.*@/, '//***:***@')}`);
 
     if (SYNC_ONCE) {
       log('Running one-time sync...');

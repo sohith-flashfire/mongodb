@@ -1,13 +1,29 @@
 FROM mongo:7.0
 
-# Environment variables will be set by Render
-# MONGO_INITDB_ROOT_USERNAME - set via Render env vars
-# MONGO_INITDB_ROOT_PASSWORD - set via Render env vars  
-# MONGO_INITDB_DATABASE - set via Render env vars
+# Install Node.js for sync service
+RUN apt-get update && \
+    apt-get install -y curl && \
+    curl -fsSL https://deb.nodesource.com/setup_18.x | bash - && \
+    apt-get install -y nodejs && \
+    rm -rf /var/lib/apt/lists/*
+
+# Create app directory for sync service
+WORKDIR /app
+
+# Copy sync service files
+COPY sync-service/package.json sync-service/package-lock.json* ./
+RUN npm install --production
+
+# Copy sync service code
+COPY sync-service/ ./
+
+# Copy startup script
+COPY start-combined.sh /start-combined.sh
+RUN chmod +x /start-combined.sh
 
 # Expose MongoDB port
 EXPOSE 27017
 
-# Use default MongoDB entrypoint with bind_ip_all for Render
-CMD ["mongod", "--bind_ip_all"]
+# Start both MongoDB and sync service (sync only if SOURCE_MONGODB_URI is set)
+CMD ["/start-combined.sh"]
 

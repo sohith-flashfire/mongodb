@@ -9,6 +9,21 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Logging setup
+const logDir = path.join(__dirname, 'logs');
+if (!fs.existsSync(logDir)) {
+  fs.mkdirSync(logDir, { recursive: true });
+}
+
+const logFile = path.join(logDir, `sync-${new Date().toISOString().split('T')[0]}.log`);
+
+function log(message, level = 'INFO') {
+  const timestamp = new Date().toISOString();
+  const logMessage = `[${timestamp}] [${level}] ${message}`;
+  console.log(logMessage);
+  fs.appendFileSync(logFile, logMessage + '\n');
+}
+
 // Configuration
 const SOURCE_URI = process.env.SOURCE_MONGODB_URI;
 const TARGET_URI = process.env.TARGET_MONGODB_URI || 'mongodb://admin:changeme123@mongodb:27017/flashfire?authSource=admin';
@@ -29,21 +44,6 @@ if (SOURCE_URI) {
   }
 }
 
-// Logging setup
-const logDir = path.join(__dirname, 'logs');
-if (!fs.existsSync(logDir)) {
-  fs.mkdirSync(logDir, { recursive: true });
-}
-
-const logFile = path.join(logDir, `sync-${new Date().toISOString().split('T')[0]}.log`);
-
-function log(message, level = 'INFO') {
-  const timestamp = new Date().toISOString();
-  const logMessage = `[${timestamp}] [${level}] ${message}`;
-  console.log(logMessage);
-  fs.appendFileSync(logFile, logMessage + '\n');
-}
-
 // MongoDB connections
 let sourceConnection = null;
 let targetConnection = null;
@@ -55,7 +55,7 @@ async function connectDatabases() {
   while (retryCount < maxRetries) {
     try {
       log(`Connecting to source MongoDB (Atlas)... (Attempt ${retryCount + 1}/${maxRetries})`);
-      
+
       // Connection options optimized for Atlas
       const sourceOptions = {
         serverSelectionTimeoutMS: 60000,
@@ -66,13 +66,13 @@ async function connectDatabases() {
         retryWrites: true,
         retryReads: true,
       };
-      
+
       // If using mongodb+srv:// (Atlas), add SSL options
       if (SOURCE_URI && SOURCE_URI.includes('mongodb+srv://')) {
         sourceOptions.tls = true;
         sourceOptions.tlsAllowInvalidCertificates = false;
       }
-      
+
       sourceConnection = await mongoose.createConnection(SOURCE_URI, sourceOptions).asPromise();
       log('✅ Connected to source MongoDB (Atlas)');
 
@@ -90,20 +90,20 @@ async function connectDatabases() {
     } catch (error) {
       retryCount++;
       log(`❌ Database connection failed (Attempt ${retryCount}/${maxRetries}): ${error.message}`, 'ERROR');
-      
+
       if (error.message.includes('authentication') || error.message.includes('auth')) {
         log('💡 Authentication error - check username/password in SOURCE_MONGODB_URI', 'ERROR');
       }
-      
+
       if (error.message.includes('ENOTFOUND') || error.message.includes('DNS')) {
         log('💡 DNS resolution error - check cluster hostname in SOURCE_MONGODB_URI', 'ERROR');
       }
-      
+
       if (retryCount >= maxRetries) {
         log('❌ Max retries reached. Connection failed.', 'ERROR');
         throw error;
       }
-      
+
       // Wait before retry (exponential backoff)
       const waitTime = Math.min(2000 * Math.pow(2, retryCount - 1), 30000);
       log(`⏳ Retrying in ${waitTime / 1000}s...`);
@@ -125,7 +125,7 @@ async function getCollections(sourceDb) {
 async function syncCollection(collectionName, sourceDb, targetDb) {
   try {
     log(`Syncing collection: ${collectionName}`);
-    
+
     const sourceCollection = sourceDb.collection(collectionName);
     const targetCollection = targetDb.collection(collectionName);
 
@@ -168,7 +168,7 @@ async function syncCollection(collectionName, sourceDb, targetDb) {
     let processed = 0;
     const startTime = Date.now();
     let lastProgressLog = Date.now();
-    
+
     // Use larger batch size for cursor to reduce round trips
     const cursor = sourceCollection.find({}).batchSize(BATCH_SIZE * 2);
 
@@ -203,11 +203,11 @@ async function syncCollection(collectionName, sourceDb, targetDb) {
           },
         }));
 
-        const result = await targetCollection.bulkWrite(operations, { 
+        const result = await targetCollection.bulkWrite(operations, {
           ordered: false,
           writeConcern: { w: 1 } // Acknowledge after primary write (faster)
         });
-        
+
         synced += result.upsertedCount + result.modifiedCount;
         skipped += result.matchedCount - result.modifiedCount;
         processed += batch.length;
@@ -221,14 +221,14 @@ async function syncCollection(collectionName, sourceDb, targetDb) {
       const now = Date.now();
       const timeSinceLastLog = now - lastProgressLog;
       const shouldLog = processed % PROGRESS_INTERVAL === 0 || timeSinceLastLog >= 10000; // Every 5k docs or 10 seconds
-      
+
       if (shouldLog) {
         const elapsed = (now - startTime) / 1000;
         const rate = processed / elapsed;
         const remaining = totalCount - processed;
         const eta = remaining / rate;
         const percent = ((processed / totalCount) * 100).toFixed(1);
-        
+
         log(`  📊 Progress: ${processed.toLocaleString()}/${totalCount.toLocaleString()} (${percent}%) | Rate: ${rate.toFixed(0)} docs/s | ETA: ${eta.toFixed(0)}s`);
         lastProgressLog = now;
       }
@@ -306,13 +306,13 @@ async function main() {
       log('💡 MongoDB will run without syncing from Atlas');
       process.exit(0);
     }
-    
+
     // Validate and warn about connection string format
     if (SOURCE_URI.includes('cluster') && !SOURCE_URI.startsWith('mongodb+srv://')) {
       log('⚠️  WARNING: Atlas clusters typically require mongodb+srv:// format', 'WARN');
       log('💡 Your current URI uses mongodb:// - if connection fails, try mongodb+srv://', 'INFO');
     }
-    
+
     log(`Using SOURCE_MONGODB_URI: ${SOURCE_URI.replace(/\/\/.*@/, '//***:***@')}`);
     log(`Using TARGET_MONGODB_URI: ${TARGET_URI.replace(/\/\/.*@/, '//***:***@')}`);
 
@@ -322,7 +322,7 @@ async function main() {
       process.exit(0);
     } else {
       log(`Starting periodic sync service (interval: ${SYNC_INTERVAL / 1000}s)`);
-      
+
       // Initial sync
       await syncAll();
 

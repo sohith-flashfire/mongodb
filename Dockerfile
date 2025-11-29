@@ -2,7 +2,7 @@ FROM mongo:7.0
 
 # Install Node.js 20 for sync service
 RUN apt-get update && \
-    apt-get install -y curl && \
+    apt-get install -y curl python3 && \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
     apt-get install -y nodejs && \
     rm -rf /var/lib/apt/lists/*
@@ -24,6 +24,6 @@ RUN chmod +x /start-combined.sh
 # Expose MongoDB port
 EXPOSE 27017
 
-# Start both MongoDB and sync service (sync only if SOURCE_MONGODB_URI is set)
+# Start both MongoDB and sync service
 CMD ["/start-combined.sh"]
 
